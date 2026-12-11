@@ -13,7 +13,13 @@ export type Phase = {
   range: Range;
   motor: boolean | null;
 };
+export interface Folder {
+  id: string;
+  parentId: string | null;
+  name: string;
+}
 export interface RecordInfo {
+  folderId?: string | null;
   id: string;
   filename: string;
   device: string;

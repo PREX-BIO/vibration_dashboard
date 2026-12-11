@@ -1,25 +1,11 @@
-import { describe, signals } from "./model";
-import { original, storeRecord } from "./storage";
-import type { Job, Reply } from "./worker";
+import { readJob, type Job, type Reply } from "./readJob";
 
 self.onmessage = async ({
-  data,
+  data: { job, ticket },
 }: MessageEvent<{ ticket: number; job: Job }>) => {
-  const { job, ticket } = data;
   let reply: Reply;
   try {
-    if (job.type === "import") {
-      const input: unknown = JSON.parse(await job.file.text());
-      const meta = describe(input, job.file.name);
-      await storeRecord(meta, job.file);
-      reply = { ticket, result: meta.id };
-    } else {
-      const blob = await original(job.id);
-      reply = {
-        ticket,
-        result: signals(JSON.parse(await blob.text()), job.duration),
-      };
-    }
+    reply = { ticket, result: await readJob(job) };
   } catch (err) {
     reply = { ticket, error: err instanceof Error ? err.message : String(err) };
   }

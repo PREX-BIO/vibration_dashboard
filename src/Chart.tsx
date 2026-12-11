@@ -1,5 +1,14 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import uPlot from "uplot";
+import { SignalMode } from "./SignalMode";
+import { bindNavigation } from "./chartNavigation";
 import "uplot/dist/uPlot.min.css";
 import {
   windowAt,
@@ -16,6 +25,7 @@ type Props = {
   sensor: Sensor;
   data: Lines;
   mode: Mode;
+  onMode: (mode: Mode) => void;
   phases: Phase[];
   duration: number;
   range: Range;
@@ -25,6 +35,7 @@ export function Chart({
   sensor,
   data,
   mode,
+  onMode,
   phases,
   duration,
   range,
@@ -32,25 +43,55 @@ export function Chart({
 }: Props) {
   const host = useRef<HTMLDivElement>(null),
     chart = useRef<uPlot | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null),
+    sizeButton = useRef<HTMLButtonElement>(null);
+  const card = useRef<HTMLElement>(null),
+    previousHeight = useRef(0);
+  useLayoutEffect(() => {
+    if (!dialog.current) return;
+    if (expanded) {
+      dialog.current.showModal();
+      sizeButton.current?.focus();
+    } else if (dialog.current.open) {
+      dialog.current.close();
+      sizeButton.current?.focus({ preventScroll: true });
+    }
+  }, [expanded]);
   const readout = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState([true, true, true]);
   const unit = sensor === "accelerometer" ? "g" : "rad/s";
-  const hasValues = data
-    .slice(1)
-    .some((column) => column.some((v) => v != null));
+  const hasValues = useMemo(
+    () => data.slice(1).some((column) => column.some((v) => v != null)),
+    [data],
+  );
+  const [start, end] = range,
+    span = end - start,
+    full = span >= duration;
+  const currentRange = useRef(range);
+  useLayoutEffect(() => {
+    currentRange.current = range;
+  }, [range]);
   useEffect(() => {
     const box = host.current;
     if (!box || !hasValues) return;
+    const measure = () => ({
+      width: Math.max(1, box.clientWidth),
+      height: Math.max(1, box.clientHeight),
+    });
     const plot = new uPlot(
       {
-        width: Math.max(1, box.clientWidth),
-        height: 184,
+        ...measure(),
         padding: [12, 16, 2, 0],
         scales: { x: { time: false } },
         legend: { show: false },
         cursor: {
           drag: { x: true, y: false, setScale: false, dist: 5 },
           bind: {
+            mousedown: (_u, _target, handler) => (e) => {
+              const [a, b] = currentRange.current;
+              return b - a >= duration || e.shiftKey ? handler(e) : null;
+            },
             dblclick: () => () => {
               onRange([0, duration]);
               return null;
@@ -102,6 +143,11 @@ export function Chart({
                 idx == null || (u.cursor.left ?? -1) < 0
                   ? ""
                   : [
+                      phases.find(
+                        (p) =>
+                          p.range[0] <= data[0][idx] &&
+                          data[0][idx] < p.range[1],
+                      )?.title ?? "",
                       data[0][idx]?.toFixed(3) + " s",
                       ...axes.flatMap((axis, i) => {
                         const v = data[i + 1][idx];
@@ -130,6 +176,16 @@ export function Chart({
                 u.ctx.fillRect(start, top, end - start, height);
                 u.ctx.fillStyle = "#cfd6e1";
                 u.ctx.fillRect(start, top, 1, height);
+                const dpi = u.ctx.canvas.width / u.width;
+                u.ctx.save();
+                u.ctx.font = `${10 * dpi}px system-ui`;
+                u.ctx.textAlign = "left";
+                u.ctx.textBaseline = "top";
+                if (end - start > u.ctx.measureText(p.title).width + 12 * dpi) {
+                  u.ctx.fillStyle = "#657389";
+                  u.ctx.fillText(p.title, start + 6 * dpi, top + 3 * dpi);
+                }
+                u.ctx.restore();
               }
             },
           ],
@@ -139,17 +195,22 @@ export function Chart({
       box,
     );
     chart.current = plot;
-    const observer = new ResizeObserver(() =>
-      plot.setSize({ width: Math.max(1, box.clientWidth), height: 184 }),
+    const unbind = bindNavigation(
+      plot,
+      duration,
+      () => currentRange.current,
+      onRange,
     );
+    const observer = new ResizeObserver(() => plot.setSize(measure()));
     observer.observe(box);
     return () => {
+      unbind();
       observer.disconnect();
       plot.destroy();
       chart.current = null;
       if (readout.current) readout.current.textContent = "";
     };
-  }, [data, hasValues, mode, phases, duration, onRange]);
+  }, [data, hasValues, mode, phases, duration, onRange, expanded]);
   useEffect(() => {
     const plot = chart.current;
     if (!plot) return;
@@ -159,15 +220,16 @@ export function Chart({
       });
       plot.setScale("x", { min: range[0], max: range[1] });
     });
-  }, [data, visible, range]);
+  }, [data, visible, range, expanded]);
   const title = sensor === "accelerometer" ? "가속도" : "각속도";
-  return (
-    <section className="chart-card" aria-label={title + " 시계열"}>
+  const content = (
+    <section ref={card} className="chart-card" aria-label={title + " 시계열"}>
       <div className="chart-head">
         <div className="chart-title">
           <h3>{title}</h3>
           <span className="unit">{unit}</span>
         </div>
+        {expanded && <SignalMode mode={mode} onMode={onMode} />}
         <div className="axes" aria-label={title + " 표시 축"}>
           {axes.map((axis, i) => (
             <button
@@ -183,12 +245,26 @@ export function Chart({
               {axis}
             </button>
           ))}
+          <button
+            ref={sizeButton}
+            className="size-button"
+            aria-label={title + (expanded ? " 크게 보기 닫기" : " 크게 보기")}
+            title={expanded ? "원래 크기 (Esc)" : "현재 창에서 크게 보기"}
+            onClick={() => {
+              if (!expanded)
+                previousHeight.current = card.current?.offsetHeight ?? 0;
+              setExpanded(!expanded);
+            }}
+          >
+            {expanded ? "닫기 (Esc)" : "크게 보기"}
+          </button>
         </div>
       </div>
       {hasValues ? (
         <div
           ref={host}
-          className="canvas-host"
+          className={"canvas-host" + (full ? "" : " zoomed")}
+          title="휠로 확대·축소하고, 확대 후 좌우로 드래그해 이동하세요."
           aria-label={title + " 시간 그래프"}
         />
       ) : (
@@ -196,10 +272,87 @@ export function Chart({
           이 기록에 축별 {mode === "rms" ? "AC RMS" : "원본"} 값이 없습니다.
         </p>
       )}
+      {hasValues && (
+        <div
+          className="chart-nav"
+          role="group"
+          aria-label={title + " 그래프 탐색"}
+        >
+          <output>
+            {Number(start.toFixed(3))} – {Number(end.toFixed(3))} s
+          </output>
+          <input
+            type="range"
+            aria-label={title + " 시간 이동"}
+            aria-valuetext={
+              Number(start.toFixed(3)) +
+              "초부터 " +
+              Number(end.toFixed(3)) +
+              "초까지"
+            }
+            min={0}
+            max={Math.max(0, duration - span)}
+            step={0.001}
+            value={start}
+            disabled={full}
+            onChange={(e) =>
+              onRange(
+                windowAt(Number(e.target.value) + span / 2, span, duration),
+              )
+            }
+          />
+          <button
+            aria-label={title + " 축소"}
+            disabled={full}
+            onClick={() =>
+              onRange(windowAt((start + end) / 2, span * 2, duration))
+            }
+          >
+            −
+          </button>
+          <button
+            aria-label={title + " 확대"}
+            disabled={span <= 0.050000001}
+            onClick={() =>
+              onRange(windowAt((start + end) / 2, span / 2, duration))
+            }
+          >
+            ＋
+          </button>
+          <button
+            aria-label={title + " 전체 범위"}
+            disabled={full}
+            onClick={() => onRange([0, duration])}
+          >
+            전체
+          </button>
+        </div>
+      )}
       <div className="chart-foot">
         <span>{mode === "raw" ? "수신 시각" : "분석 창 종료 시각"} (s)</span>
         <span ref={readout} className="readout" />
       </div>
     </section>
+  );
+  return (
+    <>
+      <div
+        className="chart-slot"
+        style={expanded ? { minHeight: previousHeight.current } : undefined}
+      >
+        {expanded ? null : content}
+      </div>
+      <dialog
+        className="chart-dialog"
+        ref={dialog}
+        aria-label={title + " 크게 보기"}
+        onCancel={(e) => {
+          e.preventDefault();
+          setExpanded(false);
+        }}
+      >
+        {expanded ? content : null}
+      </dialog>
+    </>
   );
 }
